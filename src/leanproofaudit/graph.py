@@ -15,7 +15,7 @@ from array import array
 from bisect import bisect_left
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Iterable
 
 SCHEMA = "leanproofaudit.plan/v1"
@@ -332,6 +332,92 @@ def _metadata(st: os.stat_result) -> tuple:
             st.st_mtime_ns, st.st_ctime_ns)
 
 
+def _windows_reparse(st: os.stat_result) -> bool:
+    return bool(getattr(st, "st_file_attributes", 0)
+                & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _ordinary_windows_alias_root(raw: Path, canonical: Path) -> bool:
+    """Allow an explicit root's alternate spelling only for ordinary directories."""
+    if any(not p.is_absolute() or ".." in p.parts for p in (raw, canonical)):
+        return False
+    try:
+        # Inspect selected root ancestors, never a changed-file path. Check
+        # the ancestors first to avoid traversing an observed reparse point.
+        for ancestor in (*reversed(raw.parents), raw):
+            st = ancestor.lstat()
+            if not stat.S_ISDIR(st.st_mode) or _windows_reparse(st):
+                return False
+        resolved = canonical.lstat()
+        return (stat.S_ISDIR(resolved.st_mode) and not _windows_reparse(resolved)
+                and st.st_ino != 0 and resolved.st_ino != 0
+                and (st.st_dev, st.st_ino) == (resolved.st_dev, resolved.st_ino))
+    except (OSError, RuntimeError):
+        # Do not expand the accepted spelling if the ancestor or its identity
+        # is unavailable. The independently validated canonical root remains.
+        return False
+
+
+def _selected_root_alias(path: PurePath, raw_root: PurePath,
+                         canonical_root: PurePath) -> PurePath | None:
+    """Translate an exact, explicitly selected root prefix lexically only."""
+    if any(not p.is_absolute() or ".." in p.parts
+           for p in (path, raw_root, canonical_root)):
+        return None
+    # PureWindowsPath.relative_to/equality is case-insensitive. Comparing
+    # the component strings preserves the supplied spelling and suffix.
+    prefix = raw_root.parts
+    if path.parts[:len(prefix)] != prefix:
+        return None
+    suffix = path.parts[len(prefix):]
+    if not suffix:
+        return None
+    mapped = canonical_root.joinpath(*suffix)
+    if mapped.parts != canonical_root.parts + suffix:
+        return None
+    return mapped
+
+
+def _windows_content_metadata(st: os.stat_result) -> tuple:
+    # Windows CPython may expose creation time as lstat().st_ctime and actual
+    # metadata-change time as fstat().st_ctime. Compare the unambiguous birth
+    # time across APIs when available. Legacy CPython before 3.12 exposed
+    # creation time through ctime in both APIs. The presence marker prevents
+    # comparing an available birthtime to an ambiguous fallback.
+    birthtime = getattr(st, "st_birthtime_ns", None)
+    return (st.st_mode, st.st_size, st.st_mtime_ns,
+            birthtime is not None,
+            st.st_ctime_ns if birthtime is None else birthtime)
+
+
+def _same_cross_metadata(left: os.stat_result, right: os.stat_result,
+                         *, windows: bool) -> bool:
+    """Compare path and descriptor observations without dropping file identity."""
+    if not windows:
+        return _metadata(left) == _metadata(right)
+    return (left.st_ino != 0 and right.st_ino != 0
+            and (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
+            and not _windows_reparse(left) and not _windows_reparse(right)
+            and _windows_content_metadata(left) == _windows_content_metadata(right))
+
+
+def _same_full_metadata(left: os.stat_result, right: os.stat_result,
+                        *, windows: bool) -> bool:
+    """Same-API observations retain ctime as well as identity and birthtime."""
+    return (_metadata(left) == _metadata(right)
+            and (not windows or _same_cross_metadata(left, right, windows=True)))
+
+
+def _same_windows_entry_metadata(scanned: os.stat_result, fresh: os.stat_result) -> bool:
+    """Only the Windows DirEntry observation may omit the identity pair."""
+    return (fresh.st_ino != 0
+            and ((scanned.st_dev, scanned.st_ino) == (0, 0)
+                 or (scanned.st_dev, scanned.st_ino) == (fresh.st_dev, fresh.st_ino))
+            and stat.S_ISREG(scanned.st_mode) and stat.S_ISREG(fresh.st_mode)
+            and not _windows_reparse(scanned) and not _windows_reparse(fresh)
+            and _windows_content_metadata(scanned) == _windows_content_metadata(fresh))
+
+
 def _read_header(path: Path, expected: os.stat_result) -> _Header:
     # O_NOFOLLOW prevents a final-component symlink race when supported.
     # Compare metadata before reading, and again afterwards, so changing
@@ -339,16 +425,24 @@ def _read_header(path: Path, expected: os.stat_result) -> _Header:
     flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
              | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
              | getattr(os, "O_NONBLOCK", 0))
+    windows = os.name == "nt"
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or _metadata(before) != _metadata(expected):
+        if (not stat.S_ISREG(before.st_mode)
+                or not _same_cross_metadata(before, expected, windows=windows)):
             raise OSError("source changed before header scan")
         data = stream.read(_HEADER_BYTES + 1)
         after = os.fstat(stream.fileno())
-    if (_metadata(before) != _metadata(after)
-            or _metadata(after) != _metadata(path.lstat())):
-        raise OSError("source changed during header scan")
+        # Keep the descriptor alive while checking the path again. Windows
+        # path-path and descriptor-descriptor checks both retain raw ctime;
+        # only cross-API comparisons use the comparable timestamps above.
+        final = path.lstat()
+        if (not _same_full_metadata(before, after, windows=windows)
+                or not _same_cross_metadata(after, final, windows=windows)
+                or (windows and not _same_full_metadata(expected, final, windows=True))
+                or path.resolve(strict=True) != path):
+            raise OSError("source changed during header scan")
     truncated = len(data) > _HEADER_BYTES
     decoder = codecs.getincrementaldecoder("utf-8")("strict")
     text = decoder.decode(data[:_HEADER_BYTES], final=not truncated)
@@ -369,7 +463,9 @@ def _scan_root(root: Path, add_issue) -> list[dict]:
     while pending:
         directory = pending.pop()
         try:
-            if directory.is_symlink() or directory.resolve(strict=True) != directory:
+            if (directory.is_symlink()
+                    or (os.name == "nt" and _windows_reparse(directory.lstat()))
+                    or directory.resolve(strict=True) != directory):
                 add_issue("symlink_skipped", directory, None,
                           "directory path is no longer the selected ordinary path")
                 continue
@@ -387,10 +483,11 @@ def _scan_root(root: Path, add_issue) -> list[dict]:
             except OSError as exc:
                 add_issue("path_unreadable", path, None, str(exc))
                 continue
-            if stat.S_ISLNK(st.st_mode):
+            if (stat.S_ISLNK(st.st_mode)
+                    or (os.name == "nt" and _windows_reparse(st))):
                 # We deliberately do not stat/open the target.
                 add_issue("symlink_skipped", path, None,
-                          "source-root traversal does not follow symlinks")
+                          "source-root traversal does not follow symlinks or Windows reparse points")
                 continue
             if stat.S_ISDIR(st.st_mode):
                 pending.append(path)
@@ -408,9 +505,17 @@ def _scan_root(root: Path, add_issue) -> list[dict]:
                 add_issue("invalid_module_path", path, None, str(exc))
                 continue
             try:
+                expected = st
+                if os.name == "nt":
+                    # DirEntry.stat omits identity on Windows. Acquire it
+                    # before resolving the path; do not discard the attributes
+                    # already observed by the directory scan.
+                    expected = path.lstat()
+                    if not _same_windows_entry_metadata(st, expected):
+                        raise OSError("source changed since directory scan or file identity unavailable")
                 if path.resolve(strict=True) != path:
                     raise OSError("source no longer has its ordinary path")
-                header = _read_header(path, st)
+                header = _read_header(path, expected)
             except (OSError, RuntimeError, UnicodeError) as exc:
                 add_issue("source_unreadable", path, name, str(exc))
                 header = _Header(issues=[("source_unreadable",
@@ -478,10 +583,11 @@ def plan(source_roots: str | Path | Iterable[str | Path],
 
     Source roots are module roots: A/B.lean denotes A.B. Changed inputs can
     be exact names or .lean paths relative to a source root (absolute paths
-    must match a scanned file). Changed paths containing `..` components are
-    rejected instead of being lexically collapsed. A partial graph is returned
-    even on uncertain input, but its status is incomplete and must not be used
-    as a full cone.
+    must match a scanned file). On Windows, an explicitly selected ordinary
+    source-root spelling may also match the exact scanned relative suffix.
+    Changed paths containing `..` components are rejected instead of being
+    lexically collapsed. A partial graph is returned even on uncertain input,
+    but its status is incomplete and must not be used as a full cone.
     """
     issues: list[dict] = []
 
@@ -494,20 +600,32 @@ def plan(source_roots: str | Path | Iterable[str | Path],
         })
 
     roots: set[Path] = set()
+    root_aliases: dict[str, set[str]] = defaultdict(set)
     for raw in _items(source_roots):
         try:
             path = Path(raw).expanduser().absolute()
-            if path.is_symlink():
+            if (path.is_symlink()
+                    or (os.name == "nt" and _windows_reparse(path.lstat()))):
                 add_issue("symlink_source_root", path, None,
-                          "select the actual directory rather than a symlink")
+                          "select the actual directory rather than a symlink or Windows reparse point")
                 continue
             root = path.resolve(strict=True)
             if not root.is_dir():
                 raise OSError("source root is not a directory")
             roots.add(root)
+            # Windows short names (e.g. RUNNER~1) may survive in an absolute
+            # input path even though the selected root resolves to its long
+            # spelling. Admit only the explicitly selected, ordinary prefix.
+            if (os.name == "nt" and path.parts != root.parts
+                    and _ordinary_windows_alias_root(path, root)):
+                root_aliases[str(path)].add(str(root))
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             add_issue("invalid_source_root", str(raw), None, str(exc))
     ordered_roots = sorted(roots)
+    for spelling, targets in sorted(root_aliases.items()):
+        if len(targets) > 1:
+            add_issue("ambiguous_source_root", spelling, None,
+                      "selected root spelling maps to multiple canonical directories")
     if not ordered_roots:
         add_issue("no_source_roots", None, None, "no readable source roots")
     records: list[dict] = []
@@ -562,6 +680,16 @@ def plan(source_roots: str | Path | Iterable[str | Path],
                     if key in by_path:
                         found_paths.add(key)
                         matches.update(by_path[key])
+            if path.is_absolute():
+                for spelling, targets in sorted(root_aliases.items()):
+                    for target in sorted(targets):
+                        mapped = _selected_root_alias(path, Path(spelling), Path(target))
+                        # No abspath/resolve, case folding or additional path
+                        # lookup on an aliased suffix: exact scanned key only.
+                        if mapped is not None and str(mapped) in by_path:
+                            key = str(mapped)
+                            found_paths.add(key)
+                            matches.update(by_path[key])
             # An exact module name can itself end in the component "lean".
             # Never silently pick between differing module and path matches.
             named = _normalized_name(value) if isinstance(raw, str) else None
@@ -625,7 +753,7 @@ def plan(source_roots: str | Path | Iterable[str | Path],
             "excluded_directory_names": sorted(_IGNORED),
             "symlinks": "not-followed",
             "symlink_scope": "source traversal and changed-path matching; selected root ancestors may be canonicalized",
-            "changed_path_policy": "exact scanned .lean paths or module names; parent directory components rejected",
+            "changed_path_policy": "exact scanned .lean paths or module names; Windows explicitly selected ordinary root spellings may map to exact scanned suffixes; parent directory components rejected",
             "header_byte_limit": _HEADER_BYTES,
             "header_import_limit": _HEADER_IMPORT_LIMIT,
             "header_issue_limit": _HEADER_ISSUE_LIMIT,

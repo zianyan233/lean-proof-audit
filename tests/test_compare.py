@@ -41,10 +41,11 @@ def run_cli(*args):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(PROJECT / "src")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     env["LEAN_NUM_THREADS"] = "1"
     return subprocess.run(
         [sys.executable, "-B", "-m", "leanproofaudit", *map(str, args)],
-        cwd=PROJECT, env=env, capture_output=True, text=True, timeout=30,
+        cwd=PROJECT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
     )
 
 
@@ -240,7 +241,7 @@ class ComparePolicyTests(unittest.TestCase):
         after.write_text('{"schema":"leanproofaudit.plan/v1"}', encoding="utf-8")
         self.assertEqual(run_cli("compare", before, after).returncode, 2)
 
-    def test_output_no_clobber_existing_and_symlink(self):
+    def test_output_no_clobber_existing_file(self):
         a = snapshot(declaration())
         self.compare(a, a, 0)
         victim = self.root / "before.json"
@@ -249,14 +250,37 @@ class ComparePolicyTests(unittest.TestCase):
         p = run_cli(*args, victim)
         self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
         self.assertEqual(victim.read_bytes(), original)
+
+    def make_symlink(self, link, target):
+        try:
+            link.symlink_to(target)
+        except OSError as exc:
+            # Only the documented missing Windows privilege (1314) is an
+            # optional test capability. Every other error, including POSIX
+            # failures, must remain a real test failure.
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows symlink privilege unavailable: WinError 1314")
+            raise
+
+    def test_output_no_clobber_existing_symlink(self):
+        a = snapshot(declaration())
+        self.compare(a, a, 0)
+        victim = self.root / "before.json"
+        original = victim.read_bytes()
+        args = ["compare", victim, self.root / "after.json", "-o"]
         link = self.root / "link.json"
-        link.symlink_to(victim)
+        self.make_symlink(link, victim)
         p = run_cli(*args, link)
         self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
         self.assertTrue(link.is_symlink())
         self.assertEqual(victim.read_bytes(), original)
+
+    def test_output_no_clobber_dangling_symlink(self):
+        a = snapshot(declaration())
+        self.compare(a, a, 0)
+        args = ["compare", self.root / "before.json", self.root / "after.json", "-o"]
         dangling = self.root / "dangling"
-        dangling.symlink_to(self.root / "never-created.json")
+        self.make_symlink(dangling, self.root / "never-created.json")
         p = run_cli(*args, dangling)
         self.assertEqual(p.returncode, 2)
         self.assertTrue(dangling.is_symlink())

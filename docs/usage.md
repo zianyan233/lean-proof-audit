@@ -77,13 +77,16 @@ python -m leanproofaudit plan \
   --changed MyLib/Support.lean -o plan.json
 ```
 
-Multiple `--source-root` and `--changed` options are supported. Changed paths may be relative to a supplied source root or an exact scanned absolute path. Parent-directory components (`..`) are rejected. Module names must match those derived from the source roots.
+Multiple `--source-root` and `--changed` options are supported. Changed paths may be relative to a supplied source root or an exact scanned absolute path; on Windows an absolute path may also use the exact spelling of an explicitly supplied ordinary source root (including a short ancestor spelling) followed by the exact scanned relative suffix, without resolving changed-path descendants, arbitrary aliases or case-folded spellings. Parent-directory components (`..`) are rejected. Module names must match those derived from the source roots.
 
 The `leanproofaudit.plan/v1` output reports source roots, modules, explicit imports and modifiers, changed modules, affected reverse closure (including changes), unresolved external imports, issues, counts, and status/completeness. The scope is explicit source headers: implicit Init and runtime dependencies are not inspected.
 
 Unknown external imports, ambiguous source/module mappings, unsupported headers, unknown changed files or cycles make the plan incomplete (exit 2). The scanner does not follow symlinks during source traversal or changed-path matching; ancestors of selected roots may be canonicalized. It excludes conventional `.git` and `.lake` directories. It handles supported header grammar (`module`, `prelude`, and import declarations including supported `public`, `meta` and `all` modifiers), not arbitrary Lean syntax or bodies. The scanner bounds each header to 2 MiB, 50,000 import entries, and detailed issue reporting to 32 entries plus a summary when capped. See the reported issues and scope before acting on the result.
 
 Even complete/pass is relative to this explicit scan, not proof that all runtime dependencies or downstream repositories have been found. Nothing is compiled or kernel-checked by `plan`.
+
+The CI workflow includes a separate, source-only Windows planner job for native x86-64 and ARM64 using Python 3.13.17. It exercises two generated ordinary Lean files, module/relative/absolute changed-path matching, deterministic reverse closure, and exit 2 for an unresolved import. It also runs portable graph, metadata-model, changed-path and synthetic snapshot-comparison regressions, together with mocked snapshot CLI validation and real Python subprocess boundary tests, without loading Lean. The separate symlink probes are skipped only if Windows reports that the required privilege is unavailable; ordinary file checks are not skipped. Check the [CI runs](https://github.com/zianyan233/lean-proof-audit/actions) for actual results; this configuration does not establish native Lean snapshot support on Windows.
+
 
 ## Suggested review sequence
 
