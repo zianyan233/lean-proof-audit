@@ -15,7 +15,7 @@ from array import array
 from bisect import bisect_left
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Iterable
 
 SCHEMA = "leanproofaudit.plan/v1"
@@ -337,6 +337,47 @@ def _windows_reparse(st: os.stat_result) -> bool:
                 & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def _ordinary_windows_alias_root(raw: Path, canonical: Path) -> bool:
+    """Allow an explicit root's alternate spelling only for ordinary directories."""
+    if any(not p.is_absolute() or ".." in p.parts for p in (raw, canonical)):
+        return False
+    try:
+        # Inspect selected root ancestors, never a changed-file path. Check
+        # the ancestors first to avoid traversing an observed reparse point.
+        for ancestor in (*reversed(raw.parents), raw):
+            st = ancestor.lstat()
+            if not stat.S_ISDIR(st.st_mode) or _windows_reparse(st):
+                return False
+        resolved = canonical.lstat()
+        return (stat.S_ISDIR(resolved.st_mode) and not _windows_reparse(resolved)
+                and st.st_ino != 0 and resolved.st_ino != 0
+                and (st.st_dev, st.st_ino) == (resolved.st_dev, resolved.st_ino))
+    except (OSError, RuntimeError):
+        # Do not expand the accepted spelling if the ancestor or its identity
+        # is unavailable. The independently validated canonical root remains.
+        return False
+
+
+def _selected_root_alias(path: PurePath, raw_root: PurePath,
+                         canonical_root: PurePath) -> PurePath | None:
+    """Translate an exact, explicitly selected root prefix lexically only."""
+    if any(not p.is_absolute() or ".." in p.parts
+           for p in (path, raw_root, canonical_root)):
+        return None
+    # PureWindowsPath.relative_to/equality is case-insensitive. Comparing
+    # the component strings preserves the supplied spelling and suffix.
+    prefix = raw_root.parts
+    if path.parts[:len(prefix)] != prefix:
+        return None
+    suffix = path.parts[len(prefix):]
+    if not suffix:
+        return None
+    mapped = canonical_root.joinpath(*suffix)
+    if mapped.parts != canonical_root.parts + suffix:
+        return None
+    return mapped
+
+
 def _windows_content_metadata(st: os.stat_result) -> tuple:
     # Windows CPython may expose creation time as lstat().st_ctime and actual
     # metadata-change time as fstat().st_ctime. Compare the unambiguous birth
@@ -542,10 +583,11 @@ def plan(source_roots: str | Path | Iterable[str | Path],
 
     Source roots are module roots: A/B.lean denotes A.B. Changed inputs can
     be exact names or .lean paths relative to a source root (absolute paths
-    must match a scanned file). Changed paths containing `..` components are
-    rejected instead of being lexically collapsed. A partial graph is returned
-    even on uncertain input, but its status is incomplete and must not be used
-    as a full cone.
+    must match a scanned file). On Windows, an explicitly selected ordinary
+    source-root spelling may also match the exact scanned relative suffix.
+    Changed paths containing `..` components are rejected instead of being
+    lexically collapsed. A partial graph is returned even on uncertain input,
+    but its status is incomplete and must not be used as a full cone.
     """
     issues: list[dict] = []
 
@@ -558,6 +600,7 @@ def plan(source_roots: str | Path | Iterable[str | Path],
         })
 
     roots: set[Path] = set()
+    root_aliases: dict[str, set[str]] = defaultdict(set)
     for raw in _items(source_roots):
         try:
             path = Path(raw).expanduser().absolute()
@@ -570,9 +613,19 @@ def plan(source_roots: str | Path | Iterable[str | Path],
             if not root.is_dir():
                 raise OSError("source root is not a directory")
             roots.add(root)
+            # Windows short names (e.g. RUNNER~1) may survive in an absolute
+            # input path even though the selected root resolves to its long
+            # spelling. Admit only the explicitly selected, ordinary prefix.
+            if (os.name == "nt" and path.parts != root.parts
+                    and _ordinary_windows_alias_root(path, root)):
+                root_aliases[str(path)].add(str(root))
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             add_issue("invalid_source_root", str(raw), None, str(exc))
     ordered_roots = sorted(roots)
+    for spelling, targets in sorted(root_aliases.items()):
+        if len(targets) > 1:
+            add_issue("ambiguous_source_root", spelling, None,
+                      "selected root spelling maps to multiple canonical directories")
     if not ordered_roots:
         add_issue("no_source_roots", None, None, "no readable source roots")
     records: list[dict] = []
@@ -627,6 +680,16 @@ def plan(source_roots: str | Path | Iterable[str | Path],
                     if key in by_path:
                         found_paths.add(key)
                         matches.update(by_path[key])
+            if path.is_absolute():
+                for spelling, targets in sorted(root_aliases.items()):
+                    for target in sorted(targets):
+                        mapped = _selected_root_alias(path, Path(spelling), Path(target))
+                        # No abspath/resolve, case folding or additional path
+                        # lookup on an aliased suffix: exact scanned key only.
+                        if mapped is not None and str(mapped) in by_path:
+                            key = str(mapped)
+                            found_paths.add(key)
+                            matches.update(by_path[key])
             # An exact module name can itself end in the component "lean".
             # Never silently pick between differing module and path matches.
             named = _normalized_name(value) if isinstance(raw, str) else None
@@ -690,7 +753,7 @@ def plan(source_roots: str | Path | Iterable[str | Path],
             "excluded_directory_names": sorted(_IGNORED),
             "symlinks": "not-followed",
             "symlink_scope": "source traversal and changed-path matching; selected root ancestors may be canonicalized",
-            "changed_path_policy": "exact scanned .lean paths or module names; parent directory components rejected",
+            "changed_path_policy": "exact scanned .lean paths or module names; Windows explicitly selected ordinary root spellings may map to exact scanned suffixes; parent directory components rejected",
             "header_byte_limit": _HEADER_BYTES,
             "header_import_limit": _HEADER_IMPORT_LIMIT,
             "header_issue_limit": _HEADER_ISSUE_LIMIT,

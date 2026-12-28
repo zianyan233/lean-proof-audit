@@ -77,7 +77,7 @@ python -m leanproofaudit plan \
   --changed MyLib/Support.lean -o plan.json
 ```
 
-Multiple `--source-root` and `--changed` options are supported. Changed paths may be relative to a supplied source root or an exact scanned absolute path. Parent-directory components (`..`) are rejected. Module names must match those derived from the source roots.
+Multiple `--source-root` and `--changed` options are supported. Changed paths may be relative to a supplied source root or an exact scanned absolute path; on Windows an absolute path may also use the exact spelling of an explicitly supplied ordinary source root (including a short ancestor spelling) followed by the exact scanned relative suffix, without resolving changed-path descendants, arbitrary aliases or case-folded spellings. Parent-directory components (`..`) are rejected. Module names must match those derived from the source roots.
 
 The `leanproofaudit.plan/v1` output reports source roots, modules, explicit imports and modifiers, changed modules, affected reverse closure (including changes), unresolved external imports, issues, counts, and status/completeness. The scope is explicit source headers: implicit Init and runtime dependencies are not inspected.
 
