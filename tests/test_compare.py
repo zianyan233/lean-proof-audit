@@ -44,7 +44,7 @@ def run_cli(*args):
     env["LEAN_NUM_THREADS"] = "1"
     return subprocess.run(
         [sys.executable, "-B", "-m", "leanproofaudit", *map(str, args)],
-        cwd=PROJECT, env=env, capture_output=True, text=True, timeout=30,
+        cwd=PROJECT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
     )
 
 
@@ -250,7 +250,10 @@ class ComparePolicyTests(unittest.TestCase):
         self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
         self.assertEqual(victim.read_bytes(), original)
         link = self.root / "link.json"
-        link.symlink_to(victim)
+        try:
+            link.symlink_to(victim)
+        except OSError as exc:
+            self.skipTest(f"creating symlinks is unavailable: {exc}")
         p = run_cli(*args, link)
         self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
         self.assertTrue(link.is_symlink())

@@ -1,5 +1,6 @@
 """Mock subprocess tests for snapshot CLI validation. This is NOT a real Lean test."""
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from test_compare import run_cli, declaration, snapshot
 
 
+@unittest.skipUnless(os.name == "posix", "mock Lean executable uses a POSIX script shim")
 class SnapshotCliBoundaryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="leanproofaudit-driver-")

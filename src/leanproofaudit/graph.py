@@ -328,8 +328,23 @@ def _under(path: Path, root: Path) -> bool:
 
 
 def _metadata(st: os.stat_result) -> tuple:
-    return (st.st_dev, st.st_ino, st.st_mode, st.st_size,
-            st.st_mtime_ns, st.st_ctime_ns)
+    return (st.st_mode, st.st_size, st.st_mtime_ns)
+
+
+def _same_file_metadata(left: os.stat_result, right: os.stat_result) -> bool:
+    """Compare stable metadata, using file identity when both APIs provide it.
+
+    On Windows, ``DirEntry.stat()`` may report zero for ``st_dev`` and
+    ``st_ino`` even though ``Path.lstat()`` and ``fstat()`` provide values.
+    Treat those zero fields as unavailable while still comparing the file
+    attributes and checking identity between the two handle-based/path stats.
+    """
+    if _metadata(left) != _metadata(right):
+        return False
+    left_identity = (left.st_dev, left.st_ino)
+    right_identity = (right.st_dev, right.st_ino)
+    return (not all(left_identity) or not all(right_identity)
+            or left_identity == right_identity)
 
 
 def _read_header(path: Path, expected: os.stat_result) -> _Header:
@@ -342,12 +357,13 @@ def _read_header(path: Path, expected: os.stat_result) -> _Header:
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode) or _metadata(before) != _metadata(expected):
+        if not stat.S_ISREG(before.st_mode) or not _same_file_metadata(before, expected):
             raise OSError("source changed before header scan")
         data = stream.read(_HEADER_BYTES + 1)
         after = os.fstat(stream.fileno())
-    if (_metadata(before) != _metadata(after)
-            or _metadata(after) != _metadata(path.lstat())):
+    if (not _same_file_metadata(before, after)
+            or before.st_ctime_ns != after.st_ctime_ns
+            or not _same_file_metadata(after, path.lstat())):
         raise OSError("source changed during header scan")
     truncated = len(data) > _HEADER_BYTES
     decoder = codecs.getincrementaldecoder("utf-8")("strict")
@@ -410,7 +426,10 @@ def _scan_root(root: Path, add_issue) -> list[dict]:
             try:
                 if path.resolve(strict=True) != path:
                     raise OSError("source no longer has its ordinary path")
-                header = _read_header(path, st)
+                # DirEntry.stat() can omit file identity on Windows. Refresh
+                # the expected metadata from the ordinary path before the
+                # handle-based checks in _read_header.
+                header = _read_header(path, path.lstat())
             except (OSError, RuntimeError, UnicodeError) as exc:
                 add_issue("source_unreadable", path, name, str(exc))
                 header = _Header(issues=[("source_unreadable",

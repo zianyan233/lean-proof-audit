@@ -3,8 +3,10 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from test_compare import run_cli
+from leanproofaudit.graph import _same_file_metadata
 
 
 class GraphPlanningTests(unittest.TestCase):
@@ -14,6 +16,18 @@ class GraphPlanningTests(unittest.TestCase):
         self.base = Path(self.temp.name)
         self.root = self.base / "src"
         self.root.mkdir()
+
+    def test_windows_scandir_without_file_identity_matches_lstat(self):
+        # Windows DirEntry.stat() can expose zero st_dev/st_ino while fstat()
+        # and lstat() return a usable identity for the same unchanged file.
+        shared = dict(st_mode=0o100644, st_size=12, st_mtime_ns=123,
+                      st_ctime_ns=456)
+        scanned = SimpleNamespace(**shared, st_dev=0, st_ino=0)
+        opened = SimpleNamespace(**shared, st_dev=7, st_ino=99)
+        replaced = SimpleNamespace(**shared, st_dev=7, st_ino=100)
+        self.assertTrue(_same_file_metadata(opened, scanned))
+        self.assertTrue(_same_file_metadata(opened, opened))
+        self.assertFalse(_same_file_metadata(opened, replaced))
 
     def put(self, relative, content, root=None):
         p = (root or self.root) / relative
@@ -114,7 +128,10 @@ class GraphPlanningTests(unittest.TestCase):
         self.put("A.lean", "prelude\n")
         outside = self.base / "outside.lean"
         outside.write_text("import SecretOutsideRoot\n", encoding="utf-8")
-        (self.root / "Leaked.lean").symlink_to(outside)
+        try:
+            (self.root / "Leaked.lean").symlink_to(outside)
+        except OSError as exc:
+            self.skipTest(f"creating symlinks is unavailable: {exc}")
         out = self.plan("A", code=2)
         self.assertNotIn("SecretOutsideRoot", json.dumps(out))
 
