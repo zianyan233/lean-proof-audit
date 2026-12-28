@@ -1,0 +1,59 @@
+name: CI
+
+"on":
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: src
+      PYTHONDONTWRITEBYTECODE: "1"
+      LEAN_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12.12"
+      - name: Python tests
+        run: python -B -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Install pinned Lean release
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/lean-4.37.0-linux.tar.zst"
+          curl --fail --show-error --silent --location --retry 2 --max-time 600 \
+            --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            'https://github.com/leanprover/lean4/releases/download/v4.37.0/lean-4.37.0-linux.tar.zst' \
+            --output "$archive"
+          printf '%s  %s\n' '7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43' "$archive" | sha256sum -c -
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
+          rm -- "$archive"
+          lean="$RUNNER_TEMP/lean-4.37.0-linux/bin/lean"
+          test -x "$lean"
+          "$lean" --version
+          printf 'LEANPROOFAUDIT_TEST_LEAN=%s\n' "$lean" >> "$GITHUB_ENV"
+      - name: Native fixtures (must run)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${LEANPROOFAUDIT_TEST_LEAN:?Lean executable is required}"
+          test -f tests/test_native.py
+          test -f tests/test_native_kinds.py
+          test -f tests/test_native_duplicates.py
+          log="$RUNNER_TEMP/leanproofaudit-native-tests.log"
+          python -B -m unittest discover -s tests -p 'test_native*.py' -v 2>&1 | tee "$log"
+          grep -Eq '^Ran [1-9][0-9]* tests? in ' "$log"
+          if grep -Eq 'skipped=|\.\.\. skipped' "$log"; then
+            echo 'Native fixture tests must not be skipped' >&2
+            exit 1
+          fi

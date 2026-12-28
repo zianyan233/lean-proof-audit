@@ -1,0 +1,33 @@
+# Python generated files and local environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+.venv/
+venv/
+
+# Lean generated artifacts
+.lake/
+*.olean
+*.olean.private
+*.olean.server
+*.ilean
+*.ir
+
+# Local development evidence and internal coordination (not source fixtures)
+/TEAM-CONTRACT.md
+/.qa/
+/.local-smoke/
+/.smoke/
+/artifacts/
+/receipts/
+/qa-artifacts/
+/validation/
+/.local-validation/
+*.log
