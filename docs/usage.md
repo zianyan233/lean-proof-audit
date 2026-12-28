@@ -85,6 +85,9 @@ Unknown external imports, ambiguous source/module mappings, unsupported headers,
 
 Even complete/pass is relative to this explicit scan, not proof that all runtime dependencies or downstream repositories have been found. Nothing is compiled or kernel-checked by `plan`.
 
+The CI workflow includes a separate, source-only Windows planner job for native x86-64 and ARM64 using Python 3.13.17. It exercises two generated ordinary Lean files, module/relative/absolute changed-path matching, deterministic reverse closure, and exit 2 for an unresolved import. It also runs portable graph, metadata-model, changed-path and synthetic snapshot-comparison regressions, together with mocked snapshot CLI validation and real Python subprocess boundary tests, without loading Lean. The separate symlink probes are skipped only if Windows reports that the required privilege is unavailable; ordinary file checks are not skipped. Check the [CI runs](https://github.com/zianyan233/lean-proof-audit/actions) for actual results; this configuration does not establish native Lean snapshot support on Windows.
+
+
 ## Suggested review sequence
 
 1. Pin and build both checkouts using the ordinary project procedure.

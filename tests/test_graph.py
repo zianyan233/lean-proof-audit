@@ -6,7 +6,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from test_compare import run_cli
-from leanproofaudit.graph import _same_file_metadata
+from leanproofaudit.graph import _same_cross_metadata, _same_windows_entry_metadata
 
 
 class GraphPlanningTests(unittest.TestCase):
@@ -25,9 +25,11 @@ class GraphPlanningTests(unittest.TestCase):
         scanned = SimpleNamespace(**shared, st_dev=0, st_ino=0)
         opened = SimpleNamespace(**shared, st_dev=7, st_ino=99)
         replaced = SimpleNamespace(**shared, st_dev=7, st_ino=100)
-        self.assertTrue(_same_file_metadata(opened, scanned))
-        self.assertTrue(_same_file_metadata(opened, opened))
-        self.assertFalse(_same_file_metadata(opened, replaced))
+        self.assertTrue(_same_windows_entry_metadata(scanned, opened))
+        self.assertTrue(_same_cross_metadata(opened, opened, windows=True))
+        self.assertFalse(_same_cross_metadata(opened, replaced, windows=True))
+        # Missing identity belongs only to the initial Windows DirEntry.
+        self.assertFalse(_same_cross_metadata(opened, scanned, windows=True))
 
     def put(self, relative, content, root=None):
         p = (root or self.root) / relative
@@ -131,9 +133,29 @@ class GraphPlanningTests(unittest.TestCase):
         try:
             (self.root / "Leaked.lean").symlink_to(outside)
         except OSError as exc:
-            self.skipTest(f"creating symlinks is unavailable: {exc}")
+            # Windows without developer mode or the symlink privilege cannot
+            # create this fixture. Other errors are test failures, not skips.
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                self.skipTest(f"Windows symlink privilege unavailable: {exc}")
+            raise
         out = self.plan("A", code=2)
         self.assertNotIn("SecretOutsideRoot", json.dumps(out))
+
+    def test_native_two_file_plan_and_unresolved_import(self):
+        # Real filesystem + CLI smoke, also required on Windows. No symlink
+        # privilege, subprocess shim, or Lean compiler is needed for planning.
+        a = self.put("A.lean", "prelude\n")
+        self.put("B.lean", "prelude\nimport A\n")
+        by_name = self.plan("A")
+        by_path = self.plan(a.resolve(strict=True))
+        self.assertTrue(by_name["complete"])
+        self.assertEqual(by_name["affected"], ["A", "B"])
+        self.assertEqual(by_path["changed"], ["A"])
+        self.assertEqual(by_path["affected"], ["A", "B"])
+        self.put("B.lean", "prelude\nimport A\nimport Missing\n")
+        incomplete = self.plan("A", code=2)
+        self.assertEqual(incomplete["unresolved_external"],
+                         [{"module": "Missing", "importers": ["B"]}])
 
     def test_unknown_import_and_implicit_init_are_not_runtime_provenance(self):
         self.put("A.lean", "import Outside.Module\n")
