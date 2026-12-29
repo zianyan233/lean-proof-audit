@@ -86,6 +86,16 @@ The `leanproofaudit.plan/v1` output reports source roots, modules, explicit impo
 
 Unknown external imports, ambiguous source/module mappings, unsupported headers, unknown changed files or cycles make the plan incomplete (exit 2). The scanner does not follow symlinks during source traversal or changed-path matching; ancestors of selected roots may be canonicalized. It excludes conventional `.git` and `.lake` directories. It handles supported header grammar (`module`, `prelude`, and import declarations including supported `public`, `meta` and `all` modifiers), not arbitrary Lean syntax or bodies. The scanner bounds each header to 2 MiB, 50,000 import entries, and detailed issue reporting to 32 entries plus a summary when capped. See the reported issues and scope before acting on the result.
 
+The `affected` list is alphabetical, **not** a compilation order. Add
+`--rebuild-batches` to also emit `rebuild_batches`: each affected module
+appears once, after all of its affected explicit imports. Independent modules
+in each batch are sorted by name. For instance, if changes to `ZBase` reach
+`Left` and `Right`, both imported by `App`, the batches are
+`[["ZBase"], ["Left", "Right"], ["App"]]`. Unaffected prerequisites are not
+scheduled: build or otherwise provide them first. Any incomplete scan returns
+`"rebuild_batches": null` and exit 2, not an executable partial schedule.
+Without the flag, the existing JSON is unchanged.
+
 Even complete/pass is relative to this explicit scan, not proof that all runtime dependencies or downstream repositories have been found. Nothing is compiled or kernel-checked by `plan`.
 
 The CI workflow includes a separate, source-only Windows planner job for native x86-64 and ARM64 using Python 3.13.17. It exercises two generated ordinary Lean files, module/relative/absolute changed-path matching, deterministic reverse closure, and exit 2 for an unresolved import. It also runs portable graph, metadata-model, changed-path and synthetic snapshot-comparison regressions, together with mocked snapshot CLI validation and real Python subprocess boundary tests, without loading Lean. The separate symlink probes are skipped only if Windows reports that the required privilege is unavailable; ordinary file checks are not skipped. Check the [CI runs](https://github.com/zianyan233/lean-proof-audit/actions) for actual results; this configuration does not establish native Lean snapshot support on Windows.

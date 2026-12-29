@@ -80,6 +80,8 @@ def _parser() -> argparse.ArgumentParser:
                       help="source root with paths relative to module names; repeat for multiple roots")
     plan.add_argument("--changed", action="append", required=True, metavar="FILE_OR_MODULE",
                       help="changed Lean file or exact module name; repeat for multiple changes")
+    plan.add_argument("--rebuild-batches", action="store_true",
+                      help="group affected modules in dependency-first batches (null if incomplete)")
     plan.add_argument("-o", "--output", type=Path, metavar="FILE",
                       help="create a new JSON report, or '-' for stdout (default)")
     return parser
@@ -293,7 +295,7 @@ def _comparison(args: argparse.Namespace) -> dict[str, Any]:
 def _plan(args: argparse.Namespace) -> dict[str, Any]:
     from .graph import plan
 
-    return plan(args.source_root, args.changed)
+    return plan(args.source_root, args.changed, rebuild_batches=args.rebuild_batches)
 
 
 def _emit(data: dict[str, Any], output: Path | None) -> None:

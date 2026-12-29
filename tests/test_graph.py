@@ -37,8 +37,10 @@ class GraphPlanningTests(unittest.TestCase):
         p.write_text(content, encoding="utf-8")
         return p
 
-    def plan(self, *changed, roots=None, code=0):
+    def plan(self, *changed, roots=None, code=0, rebuild_batches=False):
         args = ["plan"]
+        if rebuild_batches:
+            args.append("--rebuild-batches")
         for root in roots or [self.root]:
             args += ["--source-root", root]
         for c in changed:
@@ -69,6 +71,34 @@ class GraphPlanningTests(unittest.TestCase):
         self.assertEqual(set(mods), {"A", "B", "C", "D"})
         self.assertEqual(mods["A"]["imports"], [])
         self.assertNotIn("Ghost", str(one["unresolved_external"]))
+
+    def test_rebuild_batches_are_incremental_deterministic_and_opt_in(self):
+        self.put("ZBase.lean", "prelude\n")
+        self.put("Unchanged.lean", "prelude\n")
+        self.put("BRight.lean", "prelude\nimport ZBase\n")
+        self.put("CLeft.lean", "prelude\nimport ZBase\nimport Unchanged\n")
+        self.put("AApp.lean", "prelude\nimport CLeft\nimport BRight\nimport BRight\n")
+        self.put("DSeparate.lean", "prelude\n")
+        default = self.plan("ZBase", "DSeparate", "BRight")
+        opted = self.plan("BRight", "DSeparate", "ZBase", rebuild_batches=True)
+        self.assertEqual(opted.pop("rebuild_batches"),
+                         [["DSeparate", "ZBase"], ["BRight", "CLeft"], ["AApp"]])
+        self.assertNotIn("rebuild_batches", default)
+        self.assertEqual(opted, default)
+        self.assertEqual(self.plan("AApp", rebuild_batches=True)["rebuild_batches"], [["AApp"]])
+
+    def test_incomplete_scan_never_yields_partial_rebuild_batches(self):
+        self.put("Known.lean", "prelude\n")
+        self.plan("Known", rebuild_batches=True)
+        self.assertIsNone(self.plan("Unknown", code=2, rebuild_batches=True)["rebuild_batches"])
+        other = self.put("Other.lean", "prelude\nimport MissingExternal\n")
+        unresolved = self.plan("Known", code=2, rebuild_batches=True)
+        self.assertEqual(unresolved["affected"], ["Known"])
+        self.assertIsNone(unresolved["rebuild_batches"])
+        other.write_text("prelude\nimport Other\n", encoding="utf-8")
+        cycle = self.plan("Known", code=2, rebuild_batches=True)
+        self.assertEqual(cycle["affected"], ["Known"])
+        self.assertIsNone(cycle["rebuild_batches"])
 
     def test_module_header_public_and_meta_imports(self):
         self.put("A.lean", "prelude\n")

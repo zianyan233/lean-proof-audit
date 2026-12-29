@@ -60,6 +60,29 @@ class NativeFixtureTests(unittest.TestCase):
         self.assertEqual(p.returncode, code, (p.stdout, p.stderr))
         return json.loads(p.stdout)
 
+    def test_real_compilation_in_reported_rebuild_batches(self):
+        with tempfile.TemporaryDirectory(prefix="leanproofaudit-rebuild-") as tmp:
+            src = Path(tmp)
+            modules = {
+                "ZBase": "def seedValue : Nat := 2\n",
+                "LeftPart": "import ZBase\ndef leftVal := seedValue + 1\n",
+                "RightPart": "import ZBase\ndef rightVal := seedValue + 2\n",
+                "AApp": "import LeftPart\nimport RightPart\nexample : leftVal + rightVal = 7 := rfl\n",
+            }
+            for name, body in modules.items():
+                (src / (name + ".lean")).write_text(body, encoding="utf-8")
+            proc = run_cli("plan", "--source-root", src, "--changed", "ZBase", "--rebuild-batches")
+            self.assertEqual(proc.returncode, 0, (proc.stdout, proc.stderr))
+            batches = json.loads(proc.stdout)["rebuild_batches"]
+            self.assertEqual(batches, [["ZBase"], ["LeftPart", "RightPart"], ["AApp"]])
+            for batch in batches:
+                for name in batch:
+                    build = subprocess.run([str(self.lean), "-o", name + ".olean", name + ".lean"],
+                                           cwd=src, env={**self.env, "LEAN_PATH": str(src)},
+                                           capture_output=True, text=True, timeout=45)
+                    self.assertEqual(build.returncode, 0, (name, build.stdout, build.stderr))
+            self.assertTrue((src / "AApp.olean").is_file())
+
     def test_actual_snapshot_target_scope_and_true_version(self):
         data = self.read("base")
         self.assertEqual(data["modules"], ["AuditFixture"])

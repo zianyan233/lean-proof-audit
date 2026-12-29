@@ -15,6 +15,7 @@ from array import array
 from bisect import bisect_left
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from graphlib import TopologicalSorter
 from pathlib import Path, PurePath
 from typing import Iterable
 
@@ -577,8 +578,21 @@ def _cycles(edges: dict[str, set[str]]) -> list[list[str]]:
     return sorted(cycles)
 
 
+def _rebuild_batches(affected: set[str], edges: dict[str, set[str]]) -> list[list[str]]:
+    """Group the complete affected subgraph by dependency-first readiness."""
+    order = TopologicalSorter({name: edges[name] & affected for name in affected})
+    order.prepare()
+    batches = []
+    while order.is_active():
+        ready = sorted(order.get_ready())
+        batches.append(ready)
+        order.done(*ready)
+    return batches
+
+
 def plan(source_roots: str | Path | Iterable[str | Path],
-         changed_modules: str | Path | Iterable[str | Path]) -> dict:
+         changed_modules: str | Path | Iterable[str | Path], *,
+         rebuild_batches: bool = False) -> dict:
     """Return a deterministic source-only reverse-import plan.
 
     Source roots are module roots: A/B.lean denotes A.B. Changed inputs can
@@ -740,7 +754,7 @@ def plan(source_roots: str | Path | Iterable[str | Path],
     issues.sort(key=lambda d: (d["code"], d["path"] or "",
                                d["module"] or "", d["detail"]))
     complete = not issues and not unresolved
-    return {
+    result = {
         "schema": SCHEMA,
         "status": "complete" if complete else "incomplete",
         "result": "pass" if complete else "indeterminate",
@@ -781,3 +795,6 @@ def plan(source_roots: str | Path | Iterable[str | Path],
             "issues": len(issues),
         },
     }
+    if rebuild_batches:
+        result["rebuild_batches"] = _rebuild_batches(affected, edges) if complete else None
+    return result
