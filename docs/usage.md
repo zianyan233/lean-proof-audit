@@ -21,10 +21,13 @@ python -m leanproofaudit snapshot \
   --module MyLib.Example --module MyLib.Support \
   --cwd /absolute/path/to/trusted-checkout \
   --lean-path /absolute/path/to/trusted-checkout/.lake/build/lib/lean \
+  --expect-module-root .lake/build/lib/lean \
   -o snapshot.json
 ```
 
 `--lean-path` replaces the inherited `LEAN_PATH`. The CLI also clears inherited `LEAN_SYSROOT` and `LEAN_SRC_PATH`. `--lean` identifies the executable; an optional `--exporter /absolute/path/to/Export.lean` overrides the bundled exporter. Use only an explicitly trusted override, and compare snapshots with a compatible representation and scope. No shell is invoked. The per-subprocess `--timeout` is 120 seconds by default (1–600 seconds). The built modules may require additional compiled search paths. Configure them using the platform's path separator (e.g., a colon on Linux). A same-named module resolved from another directory is not evidence of a build of your intended source.
+
+Optional `--expect-module-root DIR` protects against accidentally selecting a same-named module from the wrong build root. Relative paths are resolved against `--cwd` (or the current directory); the directory must already exist. The bundled exporter checks that Lean's actual selected primary `.olean` path for each requested module has the ordinary, canonical location `DIR/Module/Name.olean` before importing the selected modules. A different path, missing primary file, or redirected primary path causes exit 2 without a snapshot. The option neither adds to nor reorders `--lean-path`; other roots may still supply dependencies. It cannot be used with an explicit `--exporter` override. The emitted v1 JSON is unchanged; preserve the invocation and exit status as review evidence. This checks locations, not bytes, private/server/IR companion files, historical build provenance, or transitive dependency identity. Keep the trusted build stable throughout the run; the check does not lock files against concurrent changes.
 
 The snapshot schema is `leanproofaudit.snapshot/v1`. Each declaration belongs to one of the selected defining modules, not merely any module transitively imported into their environment. The format records its name, defining module, kind, visibility classification, universe parameters, structural type representation, available non-proof value representation, and reported axiom dependencies. The CLI validates the exporter-reported declaration count for each selected module. If a selected stored declaration is inconsistent with the merged imported kernel environment (for example, an ambiguous compatible theorem realization from another module), the exporter rejects the snapshot instead of assigning the merged observation to the wrong defining module. Reachability still describes the actual merged import environment, not a reconstruction of each dependency's historical compilation context.
 
@@ -119,9 +122,11 @@ export NEW_LEAN_PATH="$NEW/.lake/build/lib/lean"
 
   lean-proof-audit snapshot --lean "$LEAN" \
     --cwd "$BASE" --lean-path "$BASE_LEAN_PATH" --module "$module" \
+    --expect-module-root "$BASE/.lake/build/lib/lean" \
     -o "$reports/baseline.json"
   lean-proof-audit snapshot --lean "$LEAN" \
     --cwd "$NEW" --lean-path "$NEW_LEAN_PATH" --module "$module" \
+    --expect-module-root "$NEW/.lake/build/lib/lean" \
     -o "$reports/candidate.json"
 
   compare_rc=0

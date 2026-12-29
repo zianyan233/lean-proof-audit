@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from test_compare import run_cli, declaration, snapshot
+from test_compare import PROJECT, run_cli, declaration, snapshot
 from leanproofaudit import cli
 from leanproofaudit.models import InputError
 
@@ -172,6 +172,48 @@ class PortableSnapshotValidationTests(unittest.TestCase):
         self.assertEqual(code, 2, stderr)
         self.assertEqual(stdout, "")
         self.assertEqual(dst.read_text(encoding="utf-8"), "original")
+
+
+    def test_expected_module_root_passed_canonicalized_to_bundled_exporter(self):
+        root = self.root / "build with spaces"
+        root.mkdir()
+        raw = json.dumps(self.payload).encode("utf-8")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(cli, "_capture", side_effect=[(self.version, b""), (raw, b"")]) as capture:
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                code = cli.main(["snapshot", "--lean", str(self.lean),
+                                 "--module", "Audit", "--cwd", str(self.root),
+                                 "--lean-path", str(self.root),
+                                 "--expect-module-root", root.name])
+        self.assertEqual(code, 0, stderr.getvalue())
+        self.assertEqual(json.loads(stdout.getvalue()), self.payload)
+        self.assertEqual(capture.call_count, 2)
+        self.assertEqual(capture.call_args_list[1].args[0],
+                         [str(self.lean), "--run", str((PROJECT / "src/leanproofaudit/Export.lean").resolve()),
+                          "--expect-module-root", str(root.resolve()), "Audit"])
+        # The expectation is not an implicit search-path edit.
+        self.assertEqual(capture.call_args_list[1].args[2]["LEAN_PATH"], str(self.root))
+
+    def test_expected_module_root_rejects_missing_file_and_custom_exporter(self):
+        output = self.root / "not-created.json"
+        for extra, diagnostic in (
+            (["--expect-module-root", "missing"], "expected module root"),
+            (["--expect-module-root", self.exporter.name], "expected module root"),
+            (["--expect-module-root", str(self.root), "--exporter", str(self.exporter)],
+             "requires the bundled exporter"),
+        ):
+            with self.subTest(extra=extra):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch.object(cli, "_capture") as capture:
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        code = cli.main(["snapshot", "--lean", str(self.lean),
+                                         "--module", "Audit", "--cwd", str(self.root),
+                                         "-o", str(output), *extra])
+                self.assertEqual(code, 2)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertIn(diagnostic, stderr.getvalue())
+                self.assertFalse(output.exists())
+                capture.assert_not_called()
 
 
 class PortableProcessCaptureTests(unittest.TestCase):

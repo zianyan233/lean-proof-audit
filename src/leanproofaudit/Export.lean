@@ -230,9 +230,24 @@ private def makeEntry (env : Kernel.Environment) (cache : AxiomCaches)
     ]
   }
 
-private def snapshot (args : List String) : IO Json := do
+-- Check the actual primary path selected by Lean, not a second implementation
+-- of its package search. This is a location guard for a trusted stable build,
+-- not an attestation of file bytes, companion parts, or transitive imports.
+private def moduleOLean (root : Option System.FilePath) (m : Name) : IO System.FilePath := do
+  let actual ← findOLean m
+  if let some dir := root then
+    let expected := (modToFilePath dir m "olean").normalize
+    unless actual.normalize == expected do
+      throw (IO.userError s!"selected module {m} resolved to '{actual}', expected '{expected}'")
+    unless (← actual.symlinkMetadata).type == IO.FS.FileType.file do
+      throw (IO.userError s!"selected module {m} is not an ordinary primary .olean: {actual}")
+    unless (← realPathNormalized actual) == expected do
+      throw (IO.userError s!"selected module {m} has a redirected primary .olean: {actual}")
+  return actual
+
+private def snapshot (args : List String) (root : Option System.FilePath := none) : IO Json := do
   if args.isEmpty then
-    throw (IO.userError "usage: lean --run Export.lean MODULE [MODULE ...]")
+    throw (IO.userError "usage: lean --run Export.lean [--expect-module-root DIR] MODULE [MODULE ...]")
   let mut modules : Array Name := #[]
   let mut seen : NameSet := {}
   for arg in args do
@@ -244,6 +259,15 @@ private def snapshot (args : List String) : IO Json := do
   modules := modules.qsort (fun a b => decide (a.toString < b.toString))
   ensureDistinct "module" (modules.map (fun m => m.toString))
   initSearchPath (← getBuildDir)
+  let root ← root.mapM fun dir => do
+    let dir ← realPathNormalized dir
+    unless ← dir.isDir do
+      throw (IO.userError s!"expected module root is not a directory: {dir}")
+    return dir
+  -- Check all selected primary paths before any of their data is imported.
+  if root.isSome then
+    for m in modules do
+      discard <| moduleOLean root m
   let imports : Array Import := modules.map (fun m => { module := m })
   let env ← importModules imports {} (trustLevel := 0) (loadExts := false)
       (level := .private)
@@ -261,7 +285,7 @@ private def snapshot (args : List String) : IO Json := do
     -- The exported table distinguishes private-import-only declarations.
     -- Keep the loaded regions alive for this one-shot process; do not free a
     -- compacted region while a name derived from it can still be referenced.
-    let (pub, _region) ← readModuleData (← findOLean m)
+    let (pub, _region) ← readModuleData (← moduleOLean root m)
     let exported := pub.constNames.foldl (fun (s : NameSet) n => s.insert n) {}
     let countBefore := entries.size
     for (n, stored) in md.constNames.zip md.constants do
@@ -302,7 +326,9 @@ private def snapshot (args : List String) : IO Json := do
   ]
 
 def run (args : List String) : IO Unit := do
-  let data ← snapshot args
+  let data ← match args with
+    | "--expect-module-root" :: dir :: modules => snapshot modules (some ⟨dir⟩)
+    | _ => snapshot args
   IO.println data.compress
 
 end LeanProofAudit

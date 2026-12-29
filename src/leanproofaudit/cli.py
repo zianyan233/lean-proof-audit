@@ -54,6 +54,8 @@ def _parser() -> argparse.ArgumentParser:
     snap.add_argument("--cwd", type=Path, help="working directory for Lean (default: current directory)")
     snap.add_argument("--lean-path", metavar="PATHS",
                       help="explicit Lean artifact search directories separated by the platform path separator")
+    snap.add_argument("--expect-module-root", type=Path, metavar="DIR",
+                      help="require selected primary .olean paths under this build root (bundled exporter only)")
     snap.add_argument("--timeout", type=_positive_timeout, default=120, metavar="SECONDS",
                       help="per subprocess time limit, 1–600 (default: 120)")
     snap.add_argument("-o", "--output", type=Path, metavar="FILE",
@@ -213,6 +215,8 @@ def _capture(args: list[str], cwd: Path, env: dict[str, str], timeout: int,
 
 def _snapshot(args: argparse.Namespace) -> dict[str, Any]:
     if args.exporter is not None:
+        if args.expect_module_root is not None:
+            raise InputError("--expect-module-root requires the bundled exporter; omit --exporter")
         return _snapshot_from_exporter(args, args.exporter)
     resource = files("leanproofaudit").joinpath("Export.lean")
     if not resource.is_file():
@@ -231,6 +235,13 @@ def _snapshot_from_exporter(args: argparse.Namespace, exporter_path: Path) -> di
     cwd = _existing_directory(args.cwd or Path.cwd(), "Lean working directory")
     modules = _module_names(args.module)
     env = _lean_environment(args.lean_path, cwd)
+    exporter_args: list[str] = []
+    if args.expect_module_root is not None:
+        root = args.expect_module_root.expanduser()
+        if not root.is_absolute():
+            root = cwd / root
+        expected = _existing_directory(root, "expected module root")
+        exporter_args = ["--expect-module-root", str(expected)]
 
     output, errors = _capture([str(lean), "--version"], cwd, env, args.timeout, 65536)
     if errors.strip():
@@ -245,7 +256,7 @@ def _snapshot_from_exporter(args: argparse.Namespace, exporter_path: Path) -> di
     version, commit = match.groups()
     exact = f"{version}+{commit}"
     raw, errors = _capture(
-        [str(lean), "--run", str(exporter), *modules],
+        [str(lean), "--run", str(exporter), *exporter_args, *modules],
         cwd, env, args.timeout, MAX_JSON_BYTES,
     )
     if errors.strip():

@@ -129,6 +129,88 @@ class NativeFixtureTests(unittest.TestCase):
                     "--lean-path", root)
         self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
 
+    def test_expected_root_uses_actual_selection_not_cwd(self):
+        base = self.snapshots["base"].parent
+        other = self.snapshots["type_changed"].parent
+        selected = os.pathsep.join(map(str, (other, base)))
+        common = ("snapshot", "--lean", self.lean, "--cwd", base,
+                  "--module", "AuditFixture", "--lean-path", selected)
+        # Both directories hold genuinely built artifacts with distinct types.
+        legacy = run_cli(*common)
+        self.assertEqual(legacy.returncode, 0, (legacy.stdout, legacy.stderr))
+        self.assertEqual(legacy.stdout, self.snapshots["type_changed"].read_text(encoding="utf-8"))
+        output = base / "wrong-root.json"
+        rejected = run_cli(*common, "--expect-module-root", ".", "-o", output)
+        self.assertEqual(rejected.returncode, 2, (rejected.stdout, rejected.stderr))
+        self.assertEqual(rejected.stdout, "")
+        self.assertIn("selected module AuditFixture resolved to", rejected.stderr)
+        self.assertFalse(output.exists())
+        accepted = run_cli(*common, "--expect-module-root", "../type_changed")
+        self.assertEqual(accepted.returncode, 0, (accepted.stdout, accepted.stderr))
+        # Identical v1 JSON: no host path or new comparison metadata.
+        self.assertEqual(accepted.stdout, legacy.stdout)
+
+    def test_expected_root_rejects_one_of_multiple_selected_modules(self):
+        base = self.snapshots["base"].parent
+        package = base / "Nested"
+        package.mkdir()
+        source = package / "Support.lean"
+        source.write_text("def rootGuardNestedFixture : Nat := 42\n", encoding="utf-8")
+        compile_result = subprocess.run(
+            [str(self.lean), "-DwarningAsError=true", "-o", "Nested/Support.olean",
+             "Nested/Support.lean"], cwd=base, env=self.env, capture_output=True,
+            text=True, timeout=45)
+        self.assertEqual(compile_result.returncode, 0,
+                         (compile_result.stdout, compile_result.stderr))
+        common = ("snapshot", "--lean", self.lean, "--cwd", base,
+                  "--module", "AuditFixture", "--module", "Nested.Support",
+                  "--expect-module-root", ".")
+        accepted = run_cli(*common, "--lean-path", base)
+        self.assertEqual(accepted.returncode, 0, (accepted.stdout, accepted.stderr))
+        data = json.loads(accepted.stdout)
+        self.assertEqual(data["modules"], ["AuditFixture", "Nested.Support"])
+        # A separate same-named package shadows only the second selection.
+        shadow = self.root / "nested-shadow"
+        (shadow / "Nested").mkdir(parents=True)
+        shutil.copyfile(package / "Support.olean", shadow / "Nested/Support.olean")
+        rejected = run_cli(*common, "--lean-path", os.pathsep.join(map(str, (shadow, base))))
+        self.assertEqual(rejected.returncode, 2, (rejected.stdout, rejected.stderr))
+        self.assertEqual(rejected.stdout, "")
+        self.assertIn("selected module Nested.Support resolved to", rejected.stderr)
+
+    def test_expected_root_rejects_missing_primary_and_redirected_file(self):
+        base = self.snapshots["base"].parent
+        root = self.root / "root-guard-redirect"
+        root.mkdir()
+        # The package exists, but its selected primary artifact does not.
+        (root / "Nested").mkdir()
+        missing = run_cli("snapshot", "--lean", self.lean, "--cwd", root,
+                          "--module", "Nested.Absent", "--lean-path", root,
+                          "--expect-module-root", ".")
+        self.assertEqual(missing.returncode, 2, (missing.stdout, missing.stderr))
+        self.assertEqual(missing.stdout, "")
+        self.assertIn("Nested", missing.stderr)
+        # CI's native lane is Linux. On platforms with restricted symlink
+        # creation, the missing-primary case above still applies.
+        if os.name == "posix":
+            (root / "AuditFixture.olean").symlink_to(base / "AuditFixture.olean")
+            redirected = run_cli("snapshot", "--lean", self.lean, "--cwd", root,
+                                 "--module", "AuditFixture", "--lean-path", root,
+                                 "--expect-module-root", ".")
+            self.assertEqual(redirected.returncode, 2, (redirected.stdout, redirected.stderr))
+            self.assertEqual(redirected.stdout, "")
+            self.assertIn("not an ordinary primary .olean", redirected.stderr)
+            # Explicit root aliases themselves are canonicalized; a nested
+            # artifact symlink is not equivalent to selecting a root alias.
+            alias = self.root / "root-guard-valid-alias"
+            alias.symlink_to(base, target_is_directory=True)
+            valid = run_cli("snapshot", "--lean", self.lean, "--cwd", alias,
+                            "--module", "AuditFixture", "--lean-path", alias,
+                            "--expect-module-root", alias)
+            self.assertEqual(valid.returncode, 0, (valid.stdout, valid.stderr))
+            self.assertEqual(valid.stdout,
+                             self.snapshots["base"].read_text(encoding="utf-8"))
+
     def test_real_deterministic_repeat_export(self):
         before = self.snapshots["base"].read_bytes()
         root = self.snapshots["base"].parent
