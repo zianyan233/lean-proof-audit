@@ -71,6 +71,8 @@ def _parser() -> argparse.ArgumentParser:
                       help="reject all candidate nonallowlisted reachable axioms, including existing dependencies")
     comp.add_argument("--allow-axiom", action="append", default=[], metavar="NAME",
                       help="add an explicit allowed axiom; repeat as needed (sorryAx cannot be allowed)")
+    comp.add_argument("--expect-removal", action="append", default=[], metavar="NAME",
+                      help="permit one exact old declaration's removal; repeat, each must be removed")
     comp.add_argument("-o", "--output", type=Path, metavar="FILE",
                       help="create a new JSON report, or '-' for stdout (default)")
 
@@ -289,7 +291,8 @@ def _comparison(args: argparse.Namespace) -> dict[str, Any]:
         extra.add(name)
     return compare(baseline, candidate, strict_private=args.strict_private,
                    strict_axioms=args.strict_axioms,
-                   allowed_axioms=set(DEFAULT_ALLOWED_AXIOMS) | extra)
+                   allowed_axioms=set(DEFAULT_ALLOWED_AXIOMS) | extra,
+                   expected_removals=args.expect_removal)
 
 
 def _plan(args: argparse.Namespace) -> dict[str, Any]:

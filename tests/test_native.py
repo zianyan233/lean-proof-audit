@@ -112,6 +112,28 @@ class NativeFixtureTests(unittest.TestCase):
         self.compare("public_removed", 1)
         self.compare("private_removed", 1, "--strict-private")
 
+    def test_real_expected_public_and_private_removals(self):
+        wrapper = "AuditFixture.removable"
+        options = ("--strict-private", "--strict-axioms", "--expect-removal")
+        out = self.compare("public_removed", 0, *options, wrapper)
+        self.assertEqual(out["policy"]["expected_removals"], [wrapper])
+        self.assertEqual(out["counts"]["expected_removed_declarations"], 1)
+        self.assertEqual(out["counts"]["removed_declarations"], 1)
+        self.assertIn("expected_declaration_removed", {c["category"] for c in out["changes"]})
+        self.compare("base", 1, *options, wrapper)
+        # Inspect the real export for the single known private theorem name,
+        # not the candidate's arbitrary missing-name set.
+        private = [
+            d["name"] for d in self.read("base")["declarations"]
+            if d["visibility"] == "private" and d["name"].endswith(".AuditFixture.secret")
+        ]
+        self.assertEqual(len(private), 1)
+        out = self.compare("private_removed", 0, *options, private[0])
+        self.assertEqual(out["counts"]["removed_declarations"], 1)
+        self.assertEqual(out["counts"]["expected_removed_declarations"], 1)
+        self.compare("private_removed", 1, *options, wrapper)
+        self.compare("public_removed", 1, *options, private[0])
+
     def test_real_changed_definition_value(self):
         self.compare("value_changed", 1)
 

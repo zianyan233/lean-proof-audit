@@ -55,6 +55,16 @@ The standard permitted axioms are `propext`, `Classical.choice` and `Quot.sound`
 
 The default policy protects old public declarations from removal or structural changes, including kind, defining module, universe parameters, type, visibility and stored definition/opaque value. Unknown required observations produce an indeterminate result. Private/internal changes are reported but do not by themselves fail the default structural policy; use `--strict-private` to enforce their preservation as well. New declarations are permitted subject to the observation and axiom policy.
 
+When removing a known redundant declaration, keep the rest of the structural policy strict and record the precise exception:
+
+```sh
+python -m leanproofaudit compare baseline.json candidate.json \
+  --strict-private --strict-axioms --expect-removal MyLib.oldWrapper \
+  -o removal-review.json
+```
+
+Use the exact name in the baseline snapshot, including any fully qualified private/generated name. Repeat `--expect-removal NAME` for multiple reviewed removals. Each distinct name must exist in the baseline and be absent in the candidate. A name that is still present, never existed in the baseline, or is otherwise unmatched fails the policy; neither prefixes nor wildcard patterns are expanded. Duplicate names are malformed input. The report records `policy.expected_removals`, the observed `expected_declaration_removed` findings, any `expected_removal_not_observed` violations, and separate counts of matched and unmatched expectations. Other removals, changed retained declarations, incomplete observations and all axiom checks still follow the usual policy. An expected removal permits a deliberate compatibility break; it does not show that downstream clients still compile or that a module inventory is complete.
+
 By default the axiom check applies to **newly reachable** dependencies per candidate declaration, including private/internal ones. An already-present disallowed dependency that remains in the same declaration is reported as advisory; even an unchanged pre-existing `sorryAx` is not proof cleanliness. Use `--strict-axioms` to reject every reported disallowed candidate dependency, including pre-existing ones. Adding `sorryAx` is a violation even in default mode and an attempt to allow it is ignored/reported. Unknown required observations remain indeterminate (exit 2), even when the report contains a known violation. Review existing assumptions separately, even on a passing comparison.
 
 Exact structural changes are review signals, not proof of a semantic incompatibility. Inspect new or changed declarations even when a configured policy permits them.

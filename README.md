@@ -20,7 +20,7 @@ Version 0.1.0. Local development validation on Linux x86_64, Python 3.12.16 and 
 
 Typical uses:
 
-- Spot a removed or changed declaration during a proof refactor.
+- Spot a removed or changed declaration during a proof refactor. Record exact intentional removals with repeatable `--expect-removal NAME` while keeping the rest of the policy strict.
 - Review newly reachable axioms and separately reported pre-existing disallowed assumptions; use `--strict-axioms` to reject all disallowed candidate dependencies.
 - Request strict checking of old private/internal declarations, rather than silently ignoring their loss.
 - Plan rebuilding explicitly importing source modules, without mistaking the result for the complete runtime dependency graph.

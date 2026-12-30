@@ -83,6 +83,27 @@ def _axiom_policy(allowed_axioms: Iterable[str]) -> tuple[set[str], list[str]]:
     return allowed, sorted(supplied & FORBIDDEN_AXIOMS)
 
 
+def _removal_policy(expected_removals: Iterable[str]) -> set[str]:
+    if isinstance(expected_removals, (str, bytes, Mapping)):
+        raise InputError("expected_removals must be an iterable of exact declaration names")
+    names: set[str] = set()
+    try:
+        for name in expected_removals:
+            if (not isinstance(name, str) or not name or name.strip() != name
+                    or "\x00" in name):
+                raise InputError("expected_removals entries must be nonempty exact names")
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise InputError("expected_removals entries must be valid Unicode") from exc
+            if name in names:
+                raise InputError("expected_removals contains duplicate names")
+            names.add(name)
+    except TypeError as exc:
+        raise InputError("expected_removals must be an iterable of exact declaration names") from exc
+    return names
+
+
 def _identity(declaration: Declaration) -> dict[str, str]:
     return {
         "module": declaration.module,
@@ -98,6 +119,7 @@ def compare(
     strict_private: bool = False,
     strict_axioms: bool = False,
     allowed_axioms: Iterable[str] = DEFAULT_ALLOWED_AXIOMS,
+    expected_removals: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Compare selected declarations and reachable-axiom changes.
 
@@ -108,7 +130,11 @@ def compare(
     ones. ``strict_axioms=True`` also rejects any disallowed dependency already
     present in the candidate, even if unchanged from the baseline.
     ``allowed_axioms`` adds names to the default three-axiom allowlist;
-    ``sorryAx`` can never be allowed.
+    ``sorryAx`` can never be allowed. ``expected_removals`` names exact,
+    intentional declaration removals, allowing only the named removal
+    findings. Each name must occur in the baseline and be absent in the
+    candidate; stale or unmatched expectations fail. All observation,
+    other structural-change and axiom checks still apply.
 
     An observed policy violation yields ``fail``, unless required observations
     are unknown or the snapshots are incompatible, which yields
@@ -124,6 +150,7 @@ def compare(
     base = _validated_snapshot(baseline)
     new = _validated_snapshot(candidate)
     allowed, ignored_allowlist = _axiom_policy(allowed_axioms)
+    expected = _removal_policy(expected_removals)
 
     changes: list[dict[str, Any]] = []
     counts = {
@@ -132,6 +159,8 @@ def compare(
         "common_declarations": 0,
         "added_declarations": 0,
         "removed_declarations": 0,
+        "expected_removed_declarations": 0,
+        "unmatched_expected_removals": 0,
         "checked_old_declarations": 0,
         "private_old_declarations_ignored": 0,
         "body_representations_compared": 0,
@@ -192,6 +221,7 @@ def compare(
                 "allowed_axioms": sorted(allowed),
                 "non_overridable_axioms": sorted(FORBIDDEN_AXIOMS),
                 "ignored_allowlist_entries": ignored_allowlist,
+                "expected_removals": sorted(expected),
                 "axiom_scope": (
                     "all_reachable_dependencies_per_candidate_declaration"
                     if strict_axioms else "new_reachable_dependencies_per_candidate_declaration"
@@ -204,6 +234,7 @@ def compare(
             "limitations": [
                 "A pass means only that the requested comparison policy passed.",
                 "Equal representations do not establish semantic equivalence or theorem soundness.",
+                "Expected removals are explicit policy exceptions, not backwards compatibility.",
                 "Theorem bodies, unexported metadata and unmodeled computational behavior are not checked.",
                 ("Strict axiom policy covers all observed candidate declarations, not unobserved declarations or artifacts."
                  if strict_axioms else
@@ -245,7 +276,20 @@ def compare(
     new_names = set(new_by_name)
     counts["common_declarations"] = len(base_names & new_names)
     counts["added_declarations"] = len(new_names - base_names)
-    counts["removed_declarations"] = len(base_names - new_names)
+    removed_names = base_names - new_names
+    counts["removed_declarations"] = len(removed_names)
+    counts["expected_removed_declarations"] = len(expected & removed_names)
+    unmatched = expected - removed_names
+    counts["unmatched_expected_removals"] = len(unmatched)
+    for name in sorted(unmatched):
+        old = base_by_name.get(name)
+        current = new_by_name.get(name)
+        # A typo, stale exception, or newly added/reintroduced declaration
+        # cannot satisfy an exact removal request.
+        module = old.module if old is not None else current.module if current is not None else ""
+        add(name, module, "expected_removal_not_observed", "violation",
+            _identity(old) if old is not None else None,
+            _identity(current) if current is not None else None)
 
     for name in sorted(base_names | new_names):
         old = base_by_name.get(name)
@@ -261,7 +305,10 @@ def compare(
         if old is None:
             add(name, module, "declaration_added", "info", None, _identity(current))
         elif current is None:
-            add(name, module, "declaration_removed", severity, _identity(old), None)
+            if name in expected:
+                add(name, module, "expected_declaration_removed", "info", _identity(old), None)
+            else:
+                add(name, module, "declaration_removed", severity, _identity(old), None)
 
         old_visibility = old.visibility if old is not None else None
         new_visibility = current.visibility if current is not None else None

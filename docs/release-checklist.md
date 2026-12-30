@@ -14,7 +14,7 @@ This checklist is not a completed release record. Check items only with actual e
 
 - [ ] Run all Python tests from a clean source checkout; record exact command, interpreter version, counts and results.
 - [ ] Run actual native Lean fixtures with pinned intended toolchain; record version, commands, selected modules and results (not merely Python exit status).
-- [ ] Demonstrate a passing pair and failing/incomplete cases for changed/removed declarations, private strict mode, unavailable/forbidden axioms, default-delta versus strict axiom policy, malformed inputs and different toolchains.
+- [ ] Demonstrate a passing pair and failing/incomplete cases for changed/removed declarations, exact expected-removal matches and stale/unmatched expectations, private strict mode, unavailable/forbidden axioms, default-delta versus strict axiom policy, malformed inputs and different toolchains.
 - [ ] Exercise explicit source import resolution, reverse closure, ambiguity/unresolved imports and changed files/modules using small fixtures. State what is not resolved.
 - [ ] Check deterministic repeated outputs where intended; inspect JSON and stable ordering.
 - [ ] Actually run README instructions or revise as reproducible examples. Mark remaining illustrative examples as such.
