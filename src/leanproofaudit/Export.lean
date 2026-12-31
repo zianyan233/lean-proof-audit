@@ -191,8 +191,11 @@ private def ensureDistinct (label : String) (xs : Array String) : IO Unit := do
 private def validComponent (s : String) : Bool :=
   match s.toList with
   | [] => false
-  | c :: tail => (c.isAlpha || c == '_') &&
-      tail.all (fun k => k.isAlphanum || k == '_' || k == '\'')
+  | c :: tail => Lean.isIdFirst c &&
+      -- Accept Lean's ordinary Unicode identifiers (e.g. Δ₁), but retain
+      -- the exclusion of !/? because Lean rejects those module filenames
+      -- as nonportable. Escaped components and path syntax remain excluded.
+      tail.all (fun k => Lean.isIdRest k && k != '!' && k != '?')
 
 private def moduleName (s : String) : IO Name := do
   let parts := s.splitOn "."

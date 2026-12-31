@@ -1,8 +1,11 @@
 # Exporter design notes
 
-The exporter accepts ordinary dotted module names (ASCII letters, digits,
-underscore and apostrophe in identifier components; each starts with a letter
-or underscore). It imports **trusted, already-built**
+The exporter accepts ordinary unescaped dotted module names, using the installed
+Lean version's identifier predicates, including supported Unicode letters and
+subscripts (e.g. `Réseau.Δ₁`). It rejects `!` and `?` in module components
+because Lean rejects those nonportable filenames, and does not accept escaped
+components or filesystem paths. The source planner's supported header syntax is
+broader than the snapshot module-name subset. It imports **trusted, already-built**
 modules using the installed Lean compiler. It does not invoke Lake, build any
 source, fetch dependencies, execute target source text, or enable environment-extension
 initializers. It is **not a sandbox**: only supply modules and search paths you

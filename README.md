@@ -8,7 +8,9 @@ It is **not** a proof checker, sandbox, mathematical-equivalence oracle, or repl
 
 ## Status
 
-Version 0.1.0. Local development validation on Linux x86_64, Python 3.12.16 and Lean 4.37.0 (commit `8ace68f13a4e75a6379035dc8cb6366221ca8c1d`) passed **91/91 tests with zero skips**: 78 portable tests and 13 actual native Lean tests. The bundled exporter also passed a warning-as-error elaboration check. Native fixtures exercise declaration kinds and visibility, observed type/value changes, strict/private and axiom policies, empty or missing modules, rejection of an ambiguous merged theorem realization, and deterministic repeated export. The source-import planner is tested separately. This is local validation, not a claim that the configured public CI workflow has run or that arbitrary Lean versions and libraries are supported.
+Version 0.1.0. Local development validation on Linux x86_64, Python 3.12.16 and Lean 4.37.0 (commit `8ace68f13a4e75a6379035dc8cb6366221ca8c1d`) passed **131/131 tests with zero skips**: 112 portable tests and 19 actual native Lean tests. The bundled exporter also passed a warning-as-error elaboration check. Native fixtures exercise declaration kinds and visibility, observed type/value changes, strict/private and axiom policies, exact intentional removals, empty or missing modules, rejection of an ambiguous merged theorem realization, dependency-first compilation, Unicode module-name round-tripping and deterministic repeated export.
+
+The [CI workflow](https://github.com/zianyan233/lean-proof-audit/actions) runs native Lean fixtures on Linux and separate Windows x64/ARM64 source-planner and portable/mocked tests without loading Lean. The local result above does not establish native Lean snapshot support on Windows or support for arbitrary Lean versions and libraries; check the actual CI result for the revision you use.
 
 ## What it is for
 

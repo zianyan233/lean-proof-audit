@@ -83,6 +83,63 @@ class NativeFixtureTests(unittest.TestCase):
                     self.assertEqual(build.returncode, 0, (name, build.stdout, build.stderr))
             self.assertTrue((src / "AApp.olean").is_file())
 
+    def test_real_unicode_module_plan_and_snapshot(self):
+        with tempfile.TemporaryDirectory(prefix="leanproofaudit-unicode-") as tmp:
+            src = Path(tmp).resolve()
+            package = src / "Réseau"
+            package.mkdir()
+            leaf = package / "Δ₁.lean"
+            leaf.write_text("def unicodeAuditValue : Nat := 42\n", encoding="utf-8")
+            importer = src / "AuditUser.lean"
+            importer.write_text(
+                "import Réseau.Δ₁\ntheorem unicodeAuditValue_ok : unicodeAuditValue = 42 := rfl\n",
+                encoding="utf-8",
+            )
+            planned = run_cli("plan", "--source-root", src, "--changed", "Réseau.Δ₁",
+                              "--rebuild-batches")
+            self.assertEqual(planned.returncode, 0, (planned.stdout, planned.stderr))
+            batches = json.loads(planned.stdout)["rebuild_batches"]
+            self.assertEqual(batches, [["Réseau.Δ₁"], ["AuditUser"]])
+            for batch in batches:
+                for name in batch:
+                    relative = Path(*name.split("."))
+                    build = subprocess.run(
+                        [str(self.lean), "-j1", "-DwarningAsError=true", "-o",
+                         str(relative.with_suffix(".olean")), str(relative.with_suffix(".lean"))],
+                        cwd=src, env={**self.env, "LEAN_PATH": str(src)},
+                        capture_output=True, text=True, encoding="utf-8", timeout=45)
+                    self.assertEqual(build.returncode, 0, (name, build.stdout, build.stderr))
+
+            # The names in a successful plan are usable as exact snapshot
+            # module arguments. Both Unicode package and leaf are real paths.
+            options = ["snapshot", "--lean", self.lean, "--cwd", src, "--lean-path", src,
+                       "--expect-module-root", src]
+            for name in [n for batch in batches for n in batch]:
+                options.extend(("--module", name))
+            observed = run_cli(*options)
+            self.assertEqual(observed.returncode, 0, (observed.stdout, observed.stderr))
+            report = json.loads(observed.stdout)
+            self.assertEqual(report["modules"], ["AuditUser", "Réseau.Δ₁"])
+            self.assertEqual(report["metadata"]["module_declaration_counts"],
+                             {"AuditUser": 1, "Réseau.Δ₁": 1})
+            self.assertEqual({d["name"]: d["module"] for d in report["declarations"]},
+                             {"unicodeAuditValue": "Réseau.Δ₁", "unicodeAuditValue_ok": "AuditUser"})
+            self.assertTrue(all(d["axioms"] == [] for d in report["declarations"]))
+            self.assertEqual(run_cli(*options).stdout, observed.stdout)
+
+            # Unicode support is not path/escaped-name support, and the
+            # native exporter must still reject forbidden filename characters
+            # rather than treating these as a missing or empty built module.
+            for invalid in ("../Réseau/Δ₁", "Réseau.Δ₁!", "Réseau.Δ₁?",
+                            "Réseau.«Δ₁»", "Réseau..Δ₁"):
+                with self.subTest(invalid=invalid):
+                    rejected = run_cli("snapshot", "--lean", self.lean,
+                                       "--cwd", src, "--lean-path", src,
+                                       "--expect-module-root", src, "--module", invalid)
+                    self.assertEqual(rejected.returncode, 2, (rejected.stdout, rejected.stderr))
+                    self.assertEqual(rejected.stdout, "")
+                    self.assertIn("module name", rejected.stderr)
+
     def test_actual_snapshot_target_scope_and_true_version(self):
         data = self.read("base")
         self.assertEqual(data["modules"], ["AuditFixture"])
