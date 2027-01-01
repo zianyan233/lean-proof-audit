@@ -172,11 +172,13 @@ def portable_suites() -> None:
         "test_compare.ComparePolicyTests",
         "test_snapshot_cli.PortableSnapshotValidationTests",
         "test_snapshot_cli.PortableProcessCaptureTests",
+        "test_artifact_manifest.ArtifactManifestTests",
     )
     allowed_skips = {
         "test_graph.GraphPlanningTests.test_symlink_cannot_traverse_outside_declared_roots",
         "test_compare.ComparePolicyTests.test_output_no_clobber_existing_symlink",
         "test_compare.ComparePolicyTests.test_output_no_clobber_dangling_symlink",
+        "test_artifact_manifest.ArtifactManifestTests.test_redirected_optional_facet_is_rejected_before_export",
     }
     required = {
         "test_graph.GraphPlanningTests.test_native_two_file_plan_and_unresolved_import",
@@ -192,6 +194,8 @@ def portable_suites() -> None:
         "test_snapshot_cli.PortableSnapshotValidationTests.test_existing_output_file_is_not_overwritten",
         "test_snapshot_cli.PortableProcessCaptureTests.test_raw_utf8_output_and_nonzero_exit",
         "test_snapshot_cli.PortableProcessCaptureTests.test_timeout_is_not_success",
+        "test_artifact_manifest.ArtifactManifestTests.test_optional_manifest_exact_deterministic_and_default_unchanged",
+        "test_artifact_manifest.ArtifactManifestTests.test_changed_removed_and_added_facets_reject_without_output",
     } | allowed_skips
 
     def names_of(suite):

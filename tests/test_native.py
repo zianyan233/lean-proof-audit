@@ -4,6 +4,7 @@ Run with LEANPROOFAUDIT_TEST_LEAN=/absolute/path/to/lean and PYTHONPATH=src.
 Without the explicit path this class is skipped in the portable synthetic suite.
 CI must set the path and treat missing or invalid compiler as a test failure.
 """
+import hashlib
 import json
 import os
 import re
@@ -230,6 +231,71 @@ class NativeFixtureTests(unittest.TestCase):
                     "--module", "DefinitelyMissingAuditFixture", "--cwd", root,
                     "--lean-path", root)
         self.assertEqual(p.returncode, 2, (p.stdout, p.stderr))
+
+    def test_artifact_manifest_proof_only_build_reproducibility(self):
+        reports = {}
+        for name in ("base", "proof_only"):
+            root = self.snapshots[name].parent
+            opts = ("snapshot", "--lean", self.lean, "--cwd", root, "--lean-path", root,
+                    "--module", "AuditFixture", "--expect-module-root", ".",
+                    "--record-artifact-manifest")
+            observed = run_cli(*opts)
+            self.assertEqual(observed.returncode, 0, (observed.stdout, observed.stderr))
+            self.assertEqual(run_cli(*opts).stdout, observed.stdout)
+            report = json.loads(observed.stdout)
+            manifest = report["metadata"]["selected_artifact_manifest"]
+            for suffix, item in manifest["modules"]["AuditFixture"].items():
+                content = (root / f"AuditFixture.{suffix}").read_bytes()
+                self.assertEqual(item, {"sha256": hashlib.sha256(content).hexdigest(),
+                                        "size_bytes": len(content)})
+            reports[name] = report
+            (root / "manifest.json").write_text(observed.stdout, encoding="utf-8")
+        # Identical structural declarations do not imply identical artifact bytes.
+        self.assertEqual(reports["base"]["declarations"], reports["proof_only"]["declarations"])
+        self.assertNotEqual(reports["base"]["metadata"]["selected_artifact_manifest"],
+                            reports["proof_only"]["metadata"]["selected_artifact_manifest"])
+        compared = run_cli("compare", self.snapshots["base"].parent / "manifest.json",
+                           self.snapshots["proof_only"].parent / "manifest.json",
+                           "--strict-private", "--strict-axioms")
+        self.assertEqual(compared.returncode, 0, (compared.stdout, compared.stderr))
+
+    def test_artifact_manifest_module_system_companions_and_shadowed_root(self):
+        root = self.root / "manifest-module"
+        root.mkdir()
+        (root / "ManifestModule.lean").write_text(
+            "module\npublic section\ntheorem manifestFixture : True := True.intro\n",
+            encoding="utf-8")
+        build = subprocess.run(
+            [str(self.lean), "-o", "ManifestModule.olean", "ManifestModule.lean"],
+            cwd=root, env=self.env, capture_output=True, text=True, timeout=45)
+        self.assertEqual(build.returncode, 0, (build.stdout, build.stderr))
+        common = ("snapshot", "--lean", self.lean, "--cwd", root, "--module", "ManifestModule",
+                  "--expect-module-root", ".")
+        observed = run_cli(*common, "--lean-path", root, "--record-artifact-manifest")
+        self.assertEqual(observed.returncode, 0, (observed.stdout, observed.stderr))
+        parts = json.loads(observed.stdout)["metadata"]["selected_artifact_manifest"]["modules"][
+            "ManifestModule"]
+        self.assertTrue({"olean", "olean.server", "olean.private"}.issubset(parts))
+        for suffix, item in parts.items():
+            content = (root / f"ManifestModule.{suffix}").read_bytes()
+            self.assertEqual(item, {"sha256": hashlib.sha256(content).hexdigest(),
+                                    "size_bytes": len(content)})
+        # Wrong-root resolution still fails even with equal bytes in both roots.
+        shadow = self.root / "manifest-shadow"
+        shadow.mkdir()
+        for suffix in parts:
+            shutil.copyfile(root / f"ManifestModule.{suffix}", shadow / f"ManifestModule.{suffix}")
+        rejected = run_cli(*common, "--lean-path", os.pathsep.join(map(str, (shadow, root))),
+                           "--record-artifact-manifest")
+        self.assertEqual(rejected.returncode, 2, (rejected.stdout, rejected.stderr))
+        self.assertEqual(rejected.stdout, "")
+        self.assertIn("selected module ManifestModule resolved to", rejected.stderr)
+        # An omitted required module-system facet never becomes clean evidence.
+        private = root / "ManifestModule.olean.private"
+        private.unlink()
+        omitted = run_cli(*common, "--lean-path", root, "--record-artifact-manifest")
+        self.assertEqual(omitted.returncode, 2, (omitted.stdout, omitted.stderr))
+        self.assertEqual(omitted.stdout, "")
 
     def test_expected_root_uses_actual_selection_not_cwd(self):
         base = self.snapshots["base"].parent

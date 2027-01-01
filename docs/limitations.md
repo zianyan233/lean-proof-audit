@@ -35,6 +35,17 @@ An incomplete plan means supplied scope was insufficient. Even a complete explic
 The Python package includes the default Lean exporter source, not a Lean toolchain or compiled library dependencies. The CLI does not automatically build projects, restore Mathlib caches, install toolchains, or fetch missing dependencies. Old artifacts may correspond to different source revisions despite matching module names. Provide a clean pinned build and correct module search paths; absence of error is not a cache-integrity certificate.
 The optional `--expect-module-root` guard checks the resolved primary `.olean` location of every selected module using Lean's own search, not the bytes stored in that file. It deliberately does not constrain transitive imports or validate companion artifact locations/content, and it cannot prevent files or directories changing between checks and import. A stable trusted build remains necessary; a guard pass is neither a sandbox nor a proof of the selected checkout's identity.
 
+The opt-in `--record-artifact-manifest` (requiring the bundled exporter and
+`--expect-module-root`) records SHA-256 and byte size of selected primary and
+present adjacent companion files before and after export. It rejects observed
+file/path instability and changed observations, not every possible concurrent
+replacement. Adjacent files may be present without being consumed by the
+importer. It does not hash the complete transitive import closure or the Lean
+executable, authenticate artifact provenance, or check historical compilation
+inputs. A different manifest is compatible with a structural comparison pass;
+matching manifests do not certify proof validity. Hashing is streaming and
+adds I/O, outside the per-subprocess timeout.
+
 Native introspection can consume substantial resources on a large library. A process may fail, be interrupted or encounter unsupported formats. Preserve actual errors and skipped steps; incomplete required evidence is not passing. The CLI applies a finite per-subprocess timeout and capture limits; these are not a process sandbox or memory/disk quota. Input/output JSON is bounded at 64 MiB and captured stderr at 1 MiB. This development release does not promise resume, external attestations or universal compiler/platform support.
 
 ## Honest reports

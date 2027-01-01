@@ -8,7 +8,7 @@ It is **not** a proof checker, sandbox, mathematical-equivalence oracle, or repl
 
 ## Status
 
-Version 0.1.0. Local development validation on Linux x86_64, Python 3.12.16 and Lean 4.37.0 (commit `8ace68f13a4e75a6379035dc8cb6366221ca8c1d`) passed **131/131 tests with zero skips**: 112 portable tests and 19 actual native Lean tests. The bundled exporter also passed a warning-as-error elaboration check. Native fixtures exercise declaration kinds and visibility, observed type/value changes, strict/private and axiom policies, exact intentional removals, empty or missing modules, rejection of an ambiguous merged theorem realization, dependency-first compilation, Unicode module-name round-tripping and deterministic repeated export.
+Version 0.1.0. Local development validation on Linux x86_64, Python 3.12.16 and Lean 4.37.0 (commit `8ace68f13a4e75a6379035dc8cb6366221ca8c1d`) passed **139/139 tests with zero skips**: 118 portable tests and 21 actual native Lean tests. The bundled exporter also passed a warning-as-error elaboration check. Native fixtures exercise declaration kinds and visibility, observed type/value changes, strict/private and axiom policies, exact intentional removals, empty or missing modules, rejection of an ambiguous merged theorem realization, dependency-first compilation, Unicode module-name round-tripping, deterministic repeated export, and selected artifact-manifest identity and fail-closed path checks.
 
 The [CI workflow](https://github.com/zianyan233/lean-proof-audit/actions) runs native Lean fixtures on Linux and separate Windows x64/ARM64 source-planner and portable/mocked tests without loading Lean. The local result above does not establish native Lean snapshot support on Windows or support for arbitrary Lean versions and libraries; check the actual CI result for the revision you use.
 
@@ -24,6 +24,7 @@ Typical uses:
 
 - Spot a removed or changed declaration during a proof refactor. Record exact intentional removals with repeatable `--expect-removal NAME` while keeping the rest of the policy strict.
 - Review newly reachable axioms and separately reported pre-existing disallowed assumptions; use `--strict-axioms` to reject all disallowed candidate dependencies.
+- Record reproducible selected-artifact SHA-256 evidence with `--record-artifact-manifest` and `--expect-module-root` without mistaking it for transitive build authentication.
 - Request strict checking of old private/internal declarations, rather than silently ignoring their loss.
 - Plan rebuilding explicitly importing source modules, without mistaking the result for the complete runtime dependency graph.
 

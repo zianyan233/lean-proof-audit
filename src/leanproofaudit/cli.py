@@ -17,7 +17,7 @@ import time
 from typing import Any, Sequence
 
 from . import __version__
-from .models import InputError, MAX_JSON_BYTES, load_snapshot, parse_snapshot_json
+from .models import InputError, MAX_JSON_BYTES, load_snapshot, parse_snapshot, parse_snapshot_json
 
 PROGRAM = "lean-proof-audit"
 _STDERR_LIMIT = 1024 * 1024
@@ -56,6 +56,9 @@ def _parser() -> argparse.ArgumentParser:
                       help="explicit Lean artifact search directories separated by the platform path separator")
     snap.add_argument("--expect-module-root", type=Path, metavar="DIR",
                       help="require selected primary .olean paths under this build root (bundled exporter only)")
+    snap.add_argument("--record-artifact-manifest", action="store_true",
+                      help="record selected adjacent artifact SHA-256 digests and sizes "
+                           "(requires --expect-module-root and the bundled exporter)")
     snap.add_argument("--timeout", type=_positive_timeout, default=120, metavar="SECONDS",
                       help="per subprocess time limit, 1–600 (default: 120)")
     snap.add_argument("-o", "--output", type=Path, metavar="FILE",
@@ -218,6 +221,11 @@ def _capture(args: list[str], cwd: Path, env: dict[str, str], timeout: int,
 
 
 def _snapshot(args: argparse.Namespace) -> dict[str, Any]:
+    if args.record_artifact_manifest and (
+        args.expect_module_root is None or args.exporter is not None
+    ):
+        raise InputError("--record-artifact-manifest requires --expect-module-root "
+                         "and the bundled exporter")
     if args.exporter is not None:
         if args.expect_module_root is not None:
             raise InputError("--expect-module-root requires the bundled exporter; omit --exporter")
@@ -240,6 +248,7 @@ def _snapshot_from_exporter(args: argparse.Namespace, exporter_path: Path) -> di
     modules = _module_names(args.module)
     env = _lean_environment(args.lean_path, cwd)
     exporter_args: list[str] = []
+    expected: Path | None = None
     if args.expect_module_root is not None:
         root = args.expect_module_root.expanduser()
         if not root.is_absolute():
@@ -259,6 +268,12 @@ def _snapshot_from_exporter(args: argparse.Namespace, exporter_path: Path) -> di
         raise InputError("Lean --version did not report an exact release version and commit")
     version, commit = match.groups()
     exact = f"{version}+{commit}"
+    artifact_before = None
+    if args.record_artifact_manifest:
+        from .artifacts import selected_artifact_manifest
+
+        assert expected is not None
+        artifact_before = selected_artifact_manifest(expected, modules)
     raw, errors = _capture(
         [str(lean), "--run", str(exporter), *exporter_args, *modules],
         cwd, env, args.timeout, MAX_JSON_BYTES,
@@ -276,7 +291,17 @@ def _snapshot_from_exporter(args: argparse.Namespace, exporter_path: Path) -> di
         raise InputError("snapshot metadata commit disagrees with Lean --version")
     if snapshot.metadata.get("release_version", version) != version:
         raise InputError("snapshot metadata release version disagrees with Lean --version")
-    return snapshot.to_dict()
+    data = snapshot.to_dict()
+    if artifact_before is not None:
+        assert expected is not None
+        after = selected_artifact_manifest(expected, modules)
+        if after != artifact_before:
+            raise InputError("selected artifact manifest changed during snapshot export")
+        if "selected_artifact_manifest" in data["metadata"]:
+            raise InputError("exporter unexpectedly supplied a selected artifact manifest")
+        data["metadata"]["selected_artifact_manifest"] = artifact_before
+        return parse_snapshot(data).to_dict()
+    return data
 
 
 def _comparison(args: argparse.Namespace) -> dict[str, Any]:

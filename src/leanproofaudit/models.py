@@ -22,6 +22,7 @@ KINDS = frozenset({
 })
 VISIBILITIES = frozenset({"public", "private", "internal", "unknown"})
 MAX_JSON_BYTES = 64 * 1024 * 1024
+ARTIFACT_PARTS = ("olean", "olean.server", "olean.private", "ir.sig", "ir")
 
 _TOP_KEYS = frozenset({"schema", "lean_version", "modules", "declarations"})
 _DECL_KEYS = frozenset({
@@ -230,6 +231,27 @@ def parse_snapshot(value: Any) -> Snapshot:
                                  "with a nonnegative integer count")
             if any(counts[module] != actual[module] for module in modules):
                 raise InputError("metadata.module_declaration_counts disagrees with emitted declarations")
+        if "selected_artifact_manifest" in metadata:
+            manifest = _keys(metadata["selected_artifact_manifest"],
+                             frozenset({"algorithm", "modules"}),
+                             "metadata.selected_artifact_manifest")
+            if manifest["algorithm"] != "sha256":
+                raise InputError("selected artifact manifest algorithm must be sha256")
+            measured = manifest["modules"]
+            if not isinstance(measured, Mapping) or set(measured) != module_set:
+                raise InputError("selected artifact manifest must contain every selected module")
+            for module in modules:
+                facets = _keys(measured[module], frozenset({"olean"}),
+                               f"selected artifact manifest for {module}",
+                               frozenset(ARTIFACT_PARTS) - {"olean"})
+                for part, details in facets.items():
+                    item = _keys(details, frozenset({"sha256", "size_bytes"}),
+                                 f"selected artifact manifest for {module}.{part}")
+                    digest = item["sha256"]
+                    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                        raise InputError("selected artifact manifest digest must be lowercase SHA-256")
+                    if type(item["size_bytes"]) is not int or item["size_bytes"] < 0:
+                        raise InputError("selected artifact manifest size must be a nonnegative integer")
     return Snapshot(version, modules, tuple(declarations), metadata)
 
 
